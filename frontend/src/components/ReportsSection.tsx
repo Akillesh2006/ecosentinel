@@ -13,13 +13,31 @@ interface ReportsSectionProps {
   hidden?: boolean;
 }
 
+function formatOptionalLocalTimestamp(iso?: string | null): string {
+  if (!iso || typeof iso !== 'string' || iso.trim().length === 0) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleString();
+}
+
 export const ReportsSection: React.FC<ReportsSectionProps> = ({
   locationDetail,
-  measurementsData,
-  assessmentData,
+  measurementsData: rawMeasurementsData,
+  assessmentData: rawAssessmentData,
   onNavigate,
   hidden,
 }) => {
+  const measurementsData =
+    rawMeasurementsData && (!locationDetail || rawMeasurementsData.location_id === locationDetail.id)
+      ? rawMeasurementsData
+      : null;
+  const assessmentData =
+    rawAssessmentData &&
+    (!locationDetail || rawAssessmentData.location_id === locationDetail.id) &&
+    (!measurementsData || rawAssessmentData.location_id === measurementsData.location_id)
+      ? rawAssessmentData
+      : null;
+
   const stats = React.useMemo(() => {
     if (!measurementsData || measurementsData.measurements.length === 0) {
       return null;
@@ -44,6 +62,52 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
       median: median.toFixed(2),
     };
   }, [measurementsData]);
+
+  const summaryCompleteness = React.useMemo(() => {
+    if (!measurementsData) {
+      return { pct: null as number | null, isSatisfied: false, hasVerifiedAverage: false };
+    }
+    let pct: number | null = null;
+    if (
+      assessmentData &&
+      typeof assessmentData.completeness_percentage === 'number' &&
+      Number.isFinite(assessmentData.completeness_percentage)
+    ) {
+      pct = assessmentData.completeness_percentage;
+    } else if (measurementsData.total_observations === 0) {
+      pct = 0;
+    } else if (
+      measurementsData.expected_observations !== null &&
+      measurementsData.expected_observations !== undefined &&
+      measurementsData.expected_observations > 0
+    ) {
+      pct = Math.min(
+        100,
+        (measurementsData.total_observations / measurementsData.expected_observations) * 100
+      );
+    } else if (
+      measurementsData.missing_percentage !== null &&
+      measurementsData.missing_percentage !== undefined
+    ) {
+      pct = Math.max(0, 100 - measurementsData.missing_percentage);
+    }
+
+    const isSatisfied = Boolean(
+      pct !== null &&
+        pct >= 75 &&
+        (!assessmentData || assessmentData.is_completeness_satisfied !== false)
+    );
+    const hasVerifiedAverage = Boolean(
+      assessmentData &&
+        typeof assessmentData.calculated_average === 'number' &&
+        Number.isFinite(assessmentData.calculated_average)
+    );
+
+    return { pct, isSatisfied, hasVerifiedAverage };
+  }, [measurementsData, assessmentData]);
+
+  const showQualifiedSampleMean =
+    summaryCompleteness.isSatisfied && summaryCompleteness.hasVerifiedAverage;
 
   return (
     <article
@@ -99,10 +163,27 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
               <span className="metric-value">{stats.count}</span>
             </div>
             <div className="metric-cell">
-              <span className="metric-label">Mean Concentration</span>
-              <span className="metric-value font-mono">
-                {stats.mean} {measurementsData.units}
+              <span className="metric-label">
+                {showQualifiedSampleMean
+                  ? 'Retrieved-Sample Mean'
+                  : 'Retrieved-Sample Mean (Withheld)'}
               </span>
+              {showQualifiedSampleMean ? (
+                <span className="metric-value font-mono">
+                  {stats.mean} {measurementsData.units}
+                </span>
+              ) : (
+                <span className="metric-value">
+                  Unavailable
+                </span>
+              )}
+              {!showQualifiedSampleMean && (
+                <span className="metric-note">
+                  {!summaryCompleteness.isSatisfied
+                    ? 'Withheld below 75% completeness gate'
+                    : 'Withheld until verified backend assessment is available'}
+                </span>
+              )}
             </div>
             <div className="metric-cell">
               <span className="metric-label">Median Concentration</span>
@@ -119,12 +200,9 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
             <div className="metric-cell">
               <span className="metric-label">Data Completeness</span>
               <span className="metric-value">
-                {measurementsData.total_observations === 0
-                  ? '0.0%'
-                  : measurementsData.missing_percentage !== null &&
-                    measurementsData.missing_percentage !== undefined
-                  ? `${(100 - measurementsData.missing_percentage).toFixed(1)}%`
-                  : '100%'}
+                {summaryCompleteness.pct !== null
+                  ? `${summaryCompleteness.pct.toFixed(1)}%`
+                  : 'Unknown'}
               </span>
             </div>
           </div>
@@ -145,13 +223,13 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
             <div className="meta-item">
               <span className="meta-label">Period Start</span>
               <span className="meta-val font-mono">
-                {new Date(measurementsData.requested_from_utc).toLocaleString()}
+                {formatOptionalLocalTimestamp(measurementsData.requested_from_utc)}
               </span>
             </div>
             <div className="meta-item">
               <span className="meta-label">Period End</span>
               <span className="meta-val font-mono">
-                {new Date(measurementsData.requested_to_utc).toLocaleString()}
+                {formatOptionalLocalTimestamp(measurementsData.requested_to_utc)}
               </span>
             </div>
             <div className="meta-item">

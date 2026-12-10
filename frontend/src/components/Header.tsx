@@ -8,6 +8,7 @@ import type {
   SectionId,
 } from '../types';
 import { useTheme } from '../context/ThemeContext';
+import { resolveFreshness } from '../utils/freshness';
 import { Badge, type BadgeTone } from './ui/Badge';
 import styles from './Header.module.css';
 
@@ -29,11 +30,14 @@ interface FreshnessStatus {
   tooltip: string;
 }
 
-function computeObservationFreshness(
-  timestampUtc?: string | null,
-  freshnessState?: string | null
-): FreshnessStatus {
-  if (freshnessState === 'historical') {
+function computeObservationFreshness(params: {
+  locationDetail?: LocationDetail | null;
+  measurementsData?: LocationMeasurementsResponse | null;
+  assessmentData?: RiskAssessmentResponse | null;
+}): FreshnessStatus {
+  const resolved = resolveFreshness(params);
+
+  if (resolved.category === 'historical') {
     return {
       label: 'Historical Telemetry',
       tone: 'historical',
@@ -41,7 +45,7 @@ function computeObservationFreshness(
     };
   }
 
-  if (freshnessState === 'stale') {
+  if (resolved.category === 'stale') {
     return {
       label: 'Stale Observation',
       tone: 'elevated',
@@ -49,45 +53,38 @@ function computeObservationFreshness(
     };
   }
 
-  if (!timestampUtc) {
+  if (resolved.category === 'unavailable') {
+    if (!resolved.isExplicitUnavailable && !resolved.hasTimestamp) {
+      return {
+        label: 'No Ingested Data',
+        tone: 'muted',
+        tooltip: 'No timestamped observations loaded yet for this sensor',
+      };
+    }
     return {
-      label: 'No Ingested Data',
+      label: 'Freshness Unavailable',
       tone: 'muted',
-      tooltip: 'No timestamped observations loaded yet for this sensor',
+      tooltip: 'Observation freshness is unavailable or cannot be verified',
     };
   }
 
-  const date = new Date(timestampUtc);
-  const diffHours = (Date.now() - date.getTime()) / (3600 * 1000);
-
-  if (diffHours <= 3.0) {
-    return {
-      label: 'Fresh Observation',
-      tone: 'normal',
-      tooltip: diffHours < 0 ? 'Current telemetry cycle' : `Updated ${Math.round(diffHours * 60)}m ago`,
-    };
-  }
-
-  if (diffHours <= 24.0) {
+  if (resolved.isDelayed && resolved.diffHours !== null) {
     return {
       label: 'Delayed Observation',
       tone: 'elevated',
-      tooltip: `Updated ${Math.round(diffHours)}h ago (within 24h window)`,
-    };
-  }
-
-  if (diffHours <= 720.0) {
-    return {
-      label: 'Stale Observation',
-      tone: 'elevated',
-      tooltip: `Last reported ${Math.round(diffHours / 24)} days ago (>24h old)`,
+      tooltip: `Updated ${Math.round(resolved.diffHours)}h ago (within 24h window)`,
     };
   }
 
   return {
-    label: 'Historical Telemetry',
-    tone: 'historical',
-    tooltip: 'Observations ceased >30 days ago',
+    label: 'Fresh Observation',
+    tone: 'normal',
+    tooltip:
+      resolved.diffHours === null
+        ? 'Verified fresh telemetry stream'
+        : resolved.diffHours < 0
+        ? 'Current telemetry cycle'
+        : `Updated ${Math.round(resolved.diffHours * 60)}m ago`,
   };
 }
 
@@ -122,19 +119,30 @@ export const Header: React.FC<HeaderProps> = ({
   const activeSectionObj = sections?.find((s) => s.id === activeSection);
   const sectionTitle = activeSectionObj?.label || activeSection;
 
-  const sensorTimestampUtc =
-    measurementsData?.sensor_datetime_last_utc ||
-    assessmentData?.sensor_datetime_last_utc ||
-    selectedLocation?.datetime_last_utc;
+  const safeMeasurements =
+    measurementsData &&
+    (!selectedLocation ||
+      measurementsData.location_id == null ||
+      measurementsData.location_id === selectedLocation.id)
+      ? measurementsData
+      : null;
+  const safeAssessment =
+    assessmentData &&
+    (!selectedLocation ||
+      assessmentData.location_id == null ||
+      assessmentData.location_id === selectedLocation.id)
+      ? assessmentData
+      : null;
 
-  const freshnessInfo = computeObservationFreshness(
-    sensorTimestampUtc,
-    assessmentData?.freshness_state
-  );
+  const freshnessInfo = computeObservationFreshness({
+    locationDetail: selectedLocation,
+    measurementsData: safeMeasurements,
+    assessmentData: safeAssessment,
+  });
 
   const activeParamDisplay =
-    measurementsData?.parameter_display_name ||
-    assessmentData?.parameter_display_name ||
+    safeMeasurements?.parameter_display_name ||
+    safeAssessment?.parameter_display_name ||
     formatParamDisplay(selectedParameter);
 
   return (

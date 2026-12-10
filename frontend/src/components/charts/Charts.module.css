@@ -45,8 +45,14 @@
 .axisLabel {
   fill: var(--eco-text-muted);
   font-family: var(--eco-font-mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .axisLabel {
+    font-size: 13px;
+  }
 }
 
 .thresholdLabelBg {

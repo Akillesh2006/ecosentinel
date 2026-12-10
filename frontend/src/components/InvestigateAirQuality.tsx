@@ -15,6 +15,7 @@ import {
   fetchRiskAssessment,
 } from '../services/api';
 import { useStationContext, type CustomRangeState } from '../context/StationContext';
+import { buildRangeIso } from '../utils/timeRange';
 import { Card } from './ui/Card';
 import { Button } from './ui/Button';
 import { EmptyState } from './ui/EmptyState';
@@ -43,14 +44,6 @@ function pickBestParameter(available: string[], current: string): string {
   if (exact) return exact;
   const pm25 = available.find((p) => p.toLowerCase() === 'pm25' || p.toLowerCase() === 'pm2.5');
   return pm25 || available[0];
-}
-
-function buildRangeIso(preset: TimeRangePreset, nowMs: number): { from?: string; to?: string } {
-  if (preset === '24h') return {};
-  const hours = preset === '7d' ? 24 * 7 : 24 * 30;
-  const to = new Date(nowMs);
-  const from = new Date(nowMs - hours * 3600 * 1000);
-  return { from: from.toISOString(), to: to.toISOString() };
 }
 
 /**
@@ -119,6 +112,10 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
   const detailReqSeq = useRef(0);
   const measReqSeq = useRef(0);
   const inFlightKeyRef = useRef<string | null>(null);
+  const latestLocationIdRef = useRef<number | null>(locationDetail?.id ?? null);
+  useEffect(() => {
+    latestLocationIdRef.current = locationDetail?.id ?? null;
+  }, [locationDetail?.id]);
 
   const notifyMeasurements = useCallback(
     (data: LocationMeasurementsResponse | null) => {
@@ -144,15 +141,36 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
     [setIsLoadingMeasurements, onMeasurementsLoadingChange]
   );
 
-  // Sync external propSelectedLocation only if no station loaded yet
+  // Sync external propSelectedLocation when switching stations from outside
   useEffect(() => {
     if (propSelectedLocation && propSelectedLocation.id !== locationDetail?.id) {
+      latestLocationIdRef.current = propSelectedLocation.id;
+      measReqSeq.current += 1;
+      inFlightKeyRef.current = null;
+      setMeasurementsError(null);
+      setAssessmentError(null);
+      notifyMeasurements(null);
+      notifyAssessment(null);
+      setLoadedKey(null);
+      setLoadedAssessKey(null);
+      setCustomRange(null);
       setLocationDetail(propSelectedLocation);
       if (propSelectedLocation.available_parameters?.length) {
         setActiveParameter(pickBestParameter(propSelectedLocation.available_parameters, activeParameter));
       }
     }
-  }, [propSelectedLocation, locationDetail?.id, setLocationDetail, setActiveParameter, activeParameter]);
+  }, [
+    propSelectedLocation,
+    locationDetail?.id,
+    setLocationDetail,
+    setActiveParameter,
+    activeParameter,
+    notifyMeasurements,
+    notifyAssessment,
+    setLoadedKey,
+    setLoadedAssessKey,
+    setCustomRange,
+  ]);
 
   const runTelemetryRequest = useCallback(
     async (
@@ -199,21 +217,22 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
         inFlightKeyRef.current = null;
       }
       if (reqId !== measReqSeq.current) return;
+      if (latestLocationIdRef.current !== null && detail.id !== latestLocationIdRef.current) return;
 
       notifyLoading(false);
       setIsLoadingAssessment(false);
 
-      if (measRes.error) {
-        setMeasurementsError(measRes.error);
+      if (measRes.error || !measRes.data || measRes.data.location_id !== detail.id) {
+        if (measRes.error) setMeasurementsError(measRes.error);
         notifyMeasurements(null);
         setLoadedKey(qKey);
-      } else if (measRes.data) {
+      } else {
         notifyMeasurements(measRes.data);
         setLoadedKey(qKey);
       }
 
-      if (assessRes.error) {
-        setAssessmentError(assessRes.error);
+      if (assessRes.error || !assessRes.data || assessRes.data.location_id !== detail.id) {
+        if (assessRes.error) setAssessmentError(assessRes.error);
         notifyAssessment(null);
         setLoadedAssessKey(qKey);
       } else {
@@ -250,6 +269,7 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
 
       if (res.data) {
         const detail = res.data;
+        latestLocationIdRef.current = detail.id;
         const nextParam = pickBestParameter(detail.available_parameters || [], activeParameter);
         setActiveParameter(nextParam);
         setLocationDetail(detail);
@@ -380,8 +400,15 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
     setLoadedAssessKey(null);
   };
 
+  const safeMeasurements =
+    measurementsData && (!locationDetail || measurementsData.location_id === locationDetail.id)
+      ? measurementsData
+      : null;
+
   const matchedAssessment =
-    assessmentData && assessmentData.parameter?.toLowerCase() === activeParameter.toLowerCase()
+    assessmentData &&
+    (!locationDetail || assessmentData.location_id === locationDetail.id) &&
+    assessmentData.parameter?.toLowerCase() === activeParameter.toLowerCase()
       ? assessmentData
       : null;
 
@@ -390,12 +417,12 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
   );
 
   const lastReportedUtc =
-    measurementsData?.sensor_datetime_last_utc ||
+    safeMeasurements?.sensor_datetime_last_utc ||
     selectedSensor?.datetime_last_utc ||
     locationDetail?.datetime_last_utc;
 
-  const referenceClockMs = measurementsData?.retrieved_at_utc
-    ? new Date(measurementsData.retrieved_at_utc).getTime()
+  const referenceClockMs = safeMeasurements?.retrieved_at_utc
+    ? new Date(safeMeasurements.retrieved_at_utc).getTime()
     : mountNowMs;
   const lastReportedMs = lastReportedUtc ? new Date(lastReportedUtc).getTime() : NaN;
   const isHistoricalInactive =
@@ -403,7 +430,7 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
     referenceClockMs - lastReportedMs > 30 * 24 * 3600 * 1000;
 
   const isSensorStale = Boolean(
-    measurementsData?.is_stale ||
+    safeMeasurements?.is_stale ||
       locationDetail?.is_stale ||
       (Number.isFinite(lastReportedMs) && referenceClockMs - lastReportedMs > 24 * 3600 * 1000)
   );
@@ -544,7 +571,7 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
           onSelectTimeRange={handleTimeRangeChange}
           customRangeLabel={customRange?.label}
           onClearCustomRange={() => handleTimeRangeChange('24h')}
-          measurementsData={measurementsData}
+          measurementsData={safeMeasurements}
           assessmentData={matchedAssessment}
           isLoadingMeasurements={isLoadingMeasurements}
           onRefresh={() => fetchStationTelemetry(true)}
@@ -581,7 +608,7 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
       )}
 
       {/* Stale Sensor Warning */}
-      {isSensorStale && measurementsData && !measurementsError && (
+      {isSensorStale && safeMeasurements && !measurementsError && (
         <div
           role="status"
           style={{
@@ -599,7 +626,7 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
           <AlertTriangle size={16} style={{ color: 'var(--eco-status-elevated-text)', flexShrink: 0 }} />
           <span>
             <strong>Data Freshness Notice:</strong>{' '}
-            {measurementsData.stale_message ||
+            {safeMeasurements.stale_message ||
               'Sensor observations are older than 24 hours. Telemetry reflects archival conditions rather than active real-time status.'}
           </span>
         </div>
@@ -613,12 +640,12 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
       {/* Empty Period State + Historical Fallback */}
       {!isLoadingMeasurements &&
         !measurementsError &&
-        measurementsData &&
-        measurementsData.measurements.length === 0 && (
+        safeMeasurements &&
+        safeMeasurements.measurements.length === 0 && (
           <Card padding="lg" variant="default">
             <EmptyState
               icon={<History size={24} />}
-              title={`No verified ${measurementsData.parameter_display_name} observations in selected window`}
+              title={`No verified ${safeMeasurements.parameter_display_name} observations in selected window`}
               description={
                 isHistoricalInactive && lastReportedUtc
                   ? 'No observations recorded for this station and parameter in the selected period. Sensor transmission ceased over 30 days ago; historical archive observations remain available without interpolation.'
@@ -647,16 +674,21 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
       {/* Time-Series Chart */}
       {!isLoadingMeasurements &&
         !measurementsError &&
-        measurementsData &&
-        measurementsData.measurements.length > 0 && (
+        safeMeasurements &&
+        safeMeasurements.measurements.length > 0 && (
           <AirQualityChart
-            measurements={measurementsData.measurements}
-            units={measurementsData.units}
-            parameterDisplayName={measurementsData.parameter_display_name}
-            stationName={measurementsData.station_name}
+            measurements={safeMeasurements.measurements}
+            units={safeMeasurements.units}
+            parameterDisplayName={safeMeasurements.parameter_display_name}
+            stationName={safeMeasurements.station_name}
             cpcbLimit={matchedAssessment?.standard_threshold}
+            cpcbUnit={matchedAssessment?.standard_unit || matchedAssessment?.units}
             whoGuideline={matchedAssessment?.secondary_benchmark_threshold}
-            parameterCode={measurementsData.parameter}
+            whoUnit={matchedAssessment?.secondary_benchmark_unit || matchedAssessment?.units}
+            parameterCode={safeMeasurements.parameter}
+            expectedObservations={safeMeasurements.expected_observations}
+            requestedFromUtc={safeMeasurements.requested_from_utc}
+            requestedToUtc={safeMeasurements.requested_to_utc}
           />
         )}
 
@@ -670,20 +702,20 @@ export const InvestigateAirQuality: React.FC<InvestigateAirQualityProps> = ({
       )}
 
       {/* Paginated Observation Evidence Table */}
-      {!isLoadingMeasurements && !measurementsError && measurementsData && (
+      {!isLoadingMeasurements && !measurementsError && safeMeasurements && (
         <Card padding="md" variant="default">
           <div style={{ marginBottom: 'var(--eco-space-3)' }}>
             <h3 style={{ fontFamily: 'var(--eco-font-display)', fontSize: 'var(--eco-text-base)' }}>
               Verified Hourly Observation Log
             </h3>
             <p style={{ fontSize: 'var(--eco-text-xs)', color: 'var(--eco-text-muted)', marginTop: '2px' }}>
-              {measurementsData.data_integrity_notice}
+              {safeMeasurements.data_integrity_notice}
             </p>
           </div>
           <MeasurementTable
-            measurements={measurementsData.measurements}
-            parameterDisplayName={measurementsData.parameter_display_name}
-            units={measurementsData.units}
+            measurements={safeMeasurements.measurements}
+            parameterDisplayName={safeMeasurements.parameter_display_name}
+            units={safeMeasurements.units}
           />
         </Card>
       )}

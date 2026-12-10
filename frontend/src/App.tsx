@@ -19,6 +19,7 @@ import {
   fetchRiskAssessment,
   getApiBaseUrl,
 } from './services/api';
+import { buildRangeIso } from './utils/timeRange';
 import { ThemeProvider } from './context/ThemeContext';
 import { StationProvider, useStationContext } from './context/StationContext';
 import { SECTIONS, SECTION_PATH_MAP, getSectionByPath } from './config/navigation';
@@ -200,6 +201,7 @@ const AppShell: React.FC = () => {
 
   // Hydrate shared station state on boot: use `?station=` if present, else auto-select freshest Delhi PM2.5 station
   const initialHydratedRef = useRef(false);
+  const stationSelectSeqRef = useRef(0);
   useEffect(() => {
     if (initialHydratedRef.current) return;
     initialHydratedRef.current = true;
@@ -219,9 +221,11 @@ const AppShell: React.FC = () => {
     }
 
     const loadStationAndTelemetry = async (stationId: number, paramHint: string) => {
+      const seq = ++stationSelectSeqRef.current;
       setIsMeasurementsLoading(true);
       try {
         const detailRes = await fetchLocationDetail(stationId);
+        if (seq !== stationSelectSeqRef.current) return;
         if (!detailRes.data) {
           setIsMeasurementsLoading(false);
           return;
@@ -238,24 +242,37 @@ const AppShell: React.FC = () => {
         const effectiveWindow: TimeRangePreset =
           detail.is_stale && resolvedWindow === '24h' ? '7d' : resolvedWindow;
         const queryKey = `${detail.id}::${effectiveParam}::${effectiveWindow}`;
+        const { from, to } = buildRangeIso(effectiveWindow, Date.now());
+        const measurementsPromise =
+          from && to
+            ? fetchMeasurements(detail.id, effectiveParam, from, to)
+            : fetchMeasurements(detail.id, effectiveParam);
 
         const [measRes, assessRes] = await Promise.all([
-          fetchMeasurements(detail.id, effectiveParam),
+          measurementsPromise,
           fetchRiskAssessment(detail.id, effectiveParam),
         ]);
 
-        if (measRes.data) {
+        if (seq !== stationSelectSeqRef.current) return;
+
+        if (measRes.data && measRes.data.location_id === detail.id) {
           setMeasurementsData(measRes.data);
           setLoadedKey(queryKey);
+        } else {
+          setMeasurementsData(null);
         }
-        if (assessRes.data) {
+        if (assessRes.data && assessRes.data.location_id === detail.id) {
           setAssessmentData(assessRes.data);
           setLoadedAssessKey(queryKey);
+        } else {
+          setAssessmentData(null);
         }
       } catch {
         // Calm fallback handled in HomeHeroReading & StatusBanner
       } finally {
-        setIsMeasurementsLoading(false);
+        if (seq === stationSelectSeqRef.current) {
+          setIsMeasurementsLoading(false);
+        }
       }
     };
 
@@ -354,7 +371,26 @@ const AppShell: React.FC = () => {
 
   const handlePaletteSelectStation = useCallback(
     (stationId: number) => {
+      const seq = ++stationSelectSeqRef.current;
+      if (stationId === selectedLocation?.id) {
+        if (location.pathname === '/stations') {
+          return;
+        }
+        const next = new URLSearchParams(window.location.search);
+        next.set('station', String(stationId));
+        if (selectedParameter) next.set('param', selectedParameter);
+        if (timeRange) next.set('window', timeRange);
+        const qs = next.toString();
+        navigate({ pathname: '/stations', search: qs ? `?${qs}` : '' });
+        return;
+      }
+
+      setMeasurementsData(null);
+      setAssessmentData(null);
+      setLoadedKey(null);
+      setLoadedAssessKey(null);
       fetchLocationDetail(stationId).then((res) => {
+        if (seq !== stationSelectSeqRef.current) return;
         if (res.data) {
           selectStationByDetail(res.data);
           const next = new URLSearchParams(window.location.search);
@@ -363,10 +399,30 @@ const AppShell: React.FC = () => {
         }
       });
     },
-    [navigate, selectStationByDetail]
+    [
+      location.pathname,
+      navigate,
+      selectStationByDetail,
+      selectedLocation?.id,
+      selectedParameter,
+      setAssessmentData,
+      setLoadedAssessKey,
+      setLoadedKey,
+      setMeasurementsData,
+      timeRange,
+    ]
   );
 
-  const activeParam = measurementsData?.parameter || assessmentData?.parameter || selectedParameter;
+  const safeMeasurements =
+    measurementsData && (!selectedLocation || measurementsData.location_id === selectedLocation.id)
+      ? measurementsData
+      : null;
+  const safeAssessment =
+    assessmentData && (!selectedLocation || assessmentData.location_id === selectedLocation.id)
+      ? assessmentData
+      : null;
+
+  const activeParam = safeMeasurements?.parameter || safeAssessment?.parameter || selectedParameter;
 
   return (
     <div className={styles.shell}>
@@ -389,8 +445,8 @@ const AppShell: React.FC = () => {
           activeSection={activeSection}
           onSelectSection={navigateToSection}
           selectedLocation={selectedLocation}
-          measurementsData={measurementsData}
-          assessmentData={assessmentData}
+          measurementsData={safeMeasurements}
+          assessmentData={safeAssessment}
           selectedParameter={activeParam}
           onToggleMobileMenu={() => setIsMobileOpen((prev) => !prev)}
           onOpenCommandPalette={() => setIsPaletteOpen(true)}
@@ -420,8 +476,8 @@ const AppShell: React.FC = () => {
                   <OverviewSection
                     onNavigate={navigateToSection}
                     selectedLocation={selectedLocation}
-                    measurementsData={measurementsData}
-                    assessmentData={assessmentData}
+                    measurementsData={safeMeasurements}
+                    assessmentData={safeAssessment}
                     isLoadingMeasurements={isMeasurementsLoading}
                     health={health}
                   />
@@ -464,8 +520,8 @@ const AppShell: React.FC = () => {
                 element={
                   <EvidenceSection
                     locationDetail={selectedLocation}
-                    measurementsData={measurementsData}
-                    assessmentData={assessmentData}
+                    measurementsData={safeMeasurements}
+                    assessmentData={safeAssessment}
                     onNavigate={navigateToSection}
                   />
                 }
@@ -475,8 +531,8 @@ const AppShell: React.FC = () => {
                 element={
                   <ReportsSection
                     locationDetail={selectedLocation}
-                    measurementsData={measurementsData}
-                    assessmentData={assessmentData}
+                    measurementsData={safeMeasurements}
+                    assessmentData={safeAssessment}
                     onNavigate={navigateToSection}
                   />
                 }

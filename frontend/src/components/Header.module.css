@@ -217,8 +217,33 @@
 }
 
 @media (max-width: 768px) {
+  .inner {
+    flex-wrap: wrap;
+    row-gap: var(--eco-space-2);
+  }
+
   .center {
-    display: none;
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: space-between;
+    overflow: visible;
+    width: 100%;
+  }
+
+  .stationBadge {
+    max-width: 100%;
+    flex: 1 1 auto;
+  }
+
+  .stationName {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    line-height: 1.3;
+  }
+
+  .searchTrigger {
+    flex-shrink: 0;
   }
 }
 

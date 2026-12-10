@@ -327,7 +327,8 @@
 }
 
 .finderInput:focus-visible {
-  outline: none;
+  outline: 2px solid var(--eco-border-focus);
+  outline-offset: 2px;
   border-color: var(--eco-border-focus);
   box-shadow: 0 0 0 3px var(--eco-teal-glow);
 }

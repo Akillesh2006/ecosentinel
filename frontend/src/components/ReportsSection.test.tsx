@@ -488,4 +488,106 @@ describe('ReportsSection & EnvironmentalActionPlan Component', () => {
 
     expect(screen.getByText('✓ Dossier Copied to Clipboard')).toBeInTheDocument();
   });
+
+  it('withholds sample mean when completeness is below 75% or assessment metadata is unavailable, and displays it cleanly at exactly 75%', () => {
+    // Use 3 distinct points so sample mean (120.00) != sample median (110.00)
+    const asymmetricMeasurements: LocationMeasurementsResponse = {
+      ...mockMeasurements,
+      measurements: [
+        { ...mockMeasurements.measurements[0], value: 100.0 },
+        { ...mockMeasurements.measurements[0], value: 110.0 },
+        { ...mockMeasurements.measurements[0], value: 150.0 },
+      ],
+    };
+
+    // 1. Below 75% (74.9%)
+    const { rerender } = render(
+      <ReportsSection
+        locationDetail={mockLocation}
+        measurementsData={asymmetricMeasurements}
+        assessmentData={{
+          ...mockAssessmentFreshAbove,
+          valid_observations: 17,
+          expected_observations: 24,
+          completeness_percentage: 74.9,
+          is_completeness_satisfied: false,
+          calculated_average: null,
+          status: 'insufficient_data',
+        }}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Retrieved-Sample Mean (Withheld)')).toBeInTheDocument();
+    expect(screen.getByText('Withheld below 75% completeness gate')).toBeInTheDocument();
+    expect(screen.queryByText('120.00 µg/m³')).not.toBeInTheDocument();
+
+    // 2. Exactly 75.0% with verified calculated_average -> displays distinct Retrieved-Sample Mean alongside Calculated Window Mean
+    rerender(
+      <ReportsSection
+        locationDetail={mockLocation}
+        measurementsData={asymmetricMeasurements}
+        assessmentData={{
+          ...mockAssessmentFreshAbove,
+          valid_observations: 18,
+          expected_observations: 24,
+          completeness_percentage: 75.0,
+          is_completeness_satisfied: true,
+          calculated_average: 118.25,
+        }}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Retrieved-Sample Mean')).toBeInTheDocument();
+    expect(screen.getByText('120.00 µg/m³')).toBeInTheDocument();
+    expect(screen.getByText('118.25 µg/m³')).toBeInTheDocument();
+
+    // 3. Assessment metadata unavailable -> withheld cleanly
+    rerender(
+      <ReportsSection
+        locationDetail={mockLocation}
+        measurementsData={asymmetricMeasurements}
+        assessmentData={null}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Retrieved-Sample Mean (Withheld)')).toBeInTheDocument();
+    expect(screen.getByText('Withheld until verified backend assessment is available')).toBeInTheDocument();
+    expect(screen.queryByText('120.00 µg/m³')).not.toBeInTheDocument();
+  });
+
+  it('safely renders — when requested_from_utc or requested_to_utc is null, undefined, or invalid', () => {
+    const invalidWindowMeasurements = {
+      ...mockMeasurements,
+      requested_from_utc: null as unknown as string,
+      requested_to_utc: 'not-a-valid-date',
+    };
+
+    const { rerender, container } = render(
+      <ReportsSection
+        locationDetail={mockLocation}
+        measurementsData={invalidWindowMeasurements}
+        assessmentData={mockAssessmentFreshAbove}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const text = container.textContent || '';
+    expect(text).not.toMatch(/1970|Invalid Date/i);
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+
+    rerender(
+      <ReportsSection
+        locationDetail={mockLocation}
+        measurementsData={{
+          ...mockMeasurements,
+          requested_from_utc: undefined as unknown as string,
+          requested_to_utc: '',
+        }}
+        assessmentData={mockAssessmentFreshAbove}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(container.textContent).not.toMatch(/1970|Invalid Date/i);
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
 });

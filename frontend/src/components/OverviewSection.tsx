@@ -58,6 +58,17 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
     };
   }, []);
 
+  const safeMeasurements =
+    measurementsData && (!selectedLocation || measurementsData.location_id === selectedLocation.id)
+      ? measurementsData
+      : null;
+  const safeAssessment =
+    assessmentData &&
+    (!selectedLocation || assessmentData.location_id === selectedLocation.id) &&
+    (!safeMeasurements || assessmentData.location_id === safeMeasurements.location_id)
+      ? assessmentData
+      : null;
+
   const handleOpenHub = (cityHint?: string) => {
     if (cityHint) {
       stationCtx?.setSearchQuery(cityHint);
@@ -75,8 +86,9 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
       {/* 1. Data-First Hero Reading + Search */}
       <HomeHeroReading
         selectedLocation={selectedLocation}
-        measurementsData={measurementsData}
-        assessmentData={assessmentData}
+        measurementsData={safeMeasurements}
+        assessmentData={safeAssessment}
+        timeRange={stationCtx?.timeRange}
         isLoadingMeasurements={isLoadingMeasurements}
         health={health}
         onExploreStations={() => onNavigate('investigate')}
@@ -109,22 +121,22 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
       {/* 2. Compact 4-Tile KPI Bento Row */}
       <NetworkSnapshotTiles
         selectedLocation={selectedLocation}
-        measurementsData={measurementsData}
-        assessmentData={assessmentData}
+        measurementsData={safeMeasurements}
+        assessmentData={safeAssessment}
       />
 
       {/* 3. Full-Width India Network Map Centrepiece */}
       <IndiaNetworkMap
         selectedLocation={selectedLocation}
-        assessmentData={assessmentData}
+        assessmentData={safeAssessment}
         onExploreStations={handleOpenHub}
       />
 
       {/* 4. Verified Observation Chart Preview */}
       <OverviewPreviewChart
         selectedLocation={selectedLocation}
-        measurementsData={measurementsData}
-        assessmentData={assessmentData}
+        measurementsData={safeMeasurements}
+        assessmentData={safeAssessment}
         isLoadingMeasurements={isLoadingMeasurements}
         onExploreStations={() => onNavigate('investigate')}
       />

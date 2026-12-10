@@ -224,4 +224,90 @@ describe('AirQualityChart Component', () => {
 
     expect(screen.getByText(/No measurement data points available to plot/i)).toBeInTheDocument();
   });
+
+  it('preserves requested time domain for leading gaps, trailing gaps, and partial windows', () => {
+    // 24h requested window (00:00Z to 24:00Z) with observations only at 12:00Z..14:00Z (both leading and trailing gaps)
+    const midWindowPoints: MeasurementPoint[] = [
+      {
+        value: 80,
+        parameter: 'pm25',
+        units: 'µg/m³',
+        period_label: 'hour',
+        interval: '01:00:00',
+        datetime_from_utc: '2026-11-24T12:00:00Z',
+        datetime_to_utc: '2026-11-24T13:00:00Z',
+        is_missing: false,
+      },
+      {
+        value: 85,
+        parameter: 'pm25',
+        units: 'µg/m³',
+        period_label: 'hour',
+        interval: '01:00:00',
+        datetime_from_utc: '2026-11-24T13:00:00Z',
+        datetime_to_utc: '2026-11-24T14:00:00Z',
+        is_missing: false,
+      },
+    ];
+
+    const { container, rerender } = render(
+      <AirQualityChart
+        measurements={midWindowPoints}
+        parameterDisplayName="PM2.5"
+        units="µg/m³"
+        stationName="Anand Vihar"
+        requestedFromUtc="2026-11-24T00:00:00Z"
+        requestedToUtc="2026-11-25T00:00:00Z"
+      />
+    );
+
+    // plotLeft = 54, plotRight = 736 (plotW = 682).
+    // 13:00Z is at 13/24 => x ~= 423 (NOT stretched to 54..736 edges).
+    const circles = container.querySelectorAll('circle');
+    expect(circles).toHaveLength(2);
+    expect(Number(circles[0].getAttribute('cx'))).toBeGreaterThan(400);
+    expect(Number(circles[1].getAttribute('cx'))).toBeLessThan(500);
+
+    // Trailing gap only: readings at 02:00Z & 03:00Z in [00:00Z..24:00Z] stay near left side (< 250px)
+    const earlyPoints: MeasurementPoint[] = [
+      {
+        ...midWindowPoints[0],
+        datetime_from_utc: '2026-11-24T01:00:00Z',
+        datetime_to_utc: '2026-11-24T02:00:00Z',
+      },
+      {
+        ...midWindowPoints[1],
+        datetime_from_utc: '2026-11-24T02:00:00Z',
+        datetime_to_utc: '2026-11-24T03:00:00Z',
+      },
+    ];
+    rerender(
+      <AirQualityChart
+        measurements={earlyPoints}
+        parameterDisplayName="PM2.5"
+        units="µg/m³"
+        stationName="Anand Vihar"
+        requestedFromUtc="2026-11-24T00:00:00Z"
+        requestedToUtc="2026-11-25T00:00:00Z"
+      />
+    );
+    const earlyCircles = container.querySelectorAll('circle');
+    expect(Number(earlyCircles[0].getAttribute('cx'))).toBeLessThan(150);
+    expect(Number(earlyCircles[1].getAttribute('cx'))).toBeLessThan(200);
+
+    // Invalid / inverted requested domain safely falls back to observation range without NaN coordinates
+    rerender(
+      <AirQualityChart
+        measurements={earlyPoints}
+        parameterDisplayName="PM2.5"
+        units="µg/m³"
+        stationName="Anand Vihar"
+        requestedFromUtc="2026-11-25T00:00:00Z"
+        requestedToUtc="2026-11-24T00:00:00Z"
+      />
+    );
+    const fallbackCircles = container.querySelectorAll('circle');
+    expect(Number(fallbackCircles[0].getAttribute('cx'))).toBeCloseTo(54, 1);
+    expect(Number(fallbackCircles[1].getAttribute('cx'))).toBeCloseTo(736, 1);
+  });
 });

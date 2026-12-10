@@ -73,9 +73,7 @@ function buildStandardComparisonLabel(
 ): string {
   const lower = (param || '').toLowerCase();
   if (!assessment) {
-    return lower === 'co'
-      ? 'CPCB 8-hour (2 mg/m³) · Standard unavailable (WHO)'
-      : 'Awaiting governed risk evaluation';
+    return 'Benchmark unavailable while governed assessment is pending';
   }
 
   const period = assessment.averaging_period_label || (lower === 'co' || lower === 'o3' ? '8-hour' : '24-hour');
@@ -108,38 +106,60 @@ export const NetworkSnapshotTiles: React.FC<NetworkSnapshotTilesProps> = ({
   measurementsData,
   assessmentData,
 }) => {
-  const activeParam = measurementsData?.parameter || assessmentData?.parameter;
-  const assessmentMatches =
+  const safeMeasurements =
+    measurementsData && (!selectedLocation || measurementsData.location_id === selectedLocation.id)
+      ? measurementsData
+      : null;
+
+  const activeParam = safeMeasurements?.parameter || assessmentData?.parameter;
+  const assessmentMatchesStation =
     Boolean(assessmentData) &&
+    (!selectedLocation || assessmentData?.location_id === selectedLocation.id) &&
+    (!safeMeasurements || assessmentData?.location_id === safeMeasurements.location_id);
+  const assessmentMatches =
+    assessmentMatchesStation &&
     (!activeParam || assessmentData?.parameter?.toLowerCase() === activeParam.toLowerCase());
 
   const safeAssessment = assessmentMatches ? assessmentData : null;
   const governedMean = safeAssessment?.calculated_average;
   const hasGovernedMean = governedMean !== null && governedMean !== undefined;
 
-  const completeness = getCompletenessSummary(measurementsData, safeAssessment);
+  const completeness = getCompletenessSummary(safeMeasurements, safeAssessment);
 
-  const freshnessState = safeAssessment?.freshness_state;
+  const freshnessState = safeAssessment?.freshness_state?.toLowerCase();
   const sensorLastLocal =
-    measurementsData?.sensor_datetime_last_local ||
+    safeMeasurements?.sensor_datetime_last_local ||
     safeAssessment?.sensor_datetime_last_local ||
     selectedLocation?.datetime_last_local;
 
-  const isStale = Boolean(
-    measurementsData?.is_stale || freshnessState === 'stale' || safeAssessment?.status === 'stale_data'
-  );
   const isHistorical =
     freshnessState === 'historical' || safeAssessment?.status === 'historical_data';
+  const isStale = Boolean(
+    !isHistorical &&
+      (selectedLocation?.is_stale ||
+        safeMeasurements?.is_stale ||
+        freshnessState === 'stale' ||
+        safeAssessment?.status === 'stale_data')
+  );
+  const isExplicitUnavailable =
+    freshnessState === 'unavailable' || safeAssessment?.status === 'unavailable';
+  const hasCurrentEvidence = Boolean(
+    freshnessState === 'fresh' ||
+      (safeMeasurements && !safeMeasurements.is_stale && safeMeasurements.measurements.length > 0)
+  );
 
   let freshnessLabel = '—';
   let freshnessTone: 'normal' | 'elevated' | 'historical' | 'muted' = 'muted';
-  if (selectedLocation || measurementsData || safeAssessment) {
+  if (selectedLocation || safeMeasurements || safeAssessment) {
     if (isHistorical) {
       freshnessLabel = 'Historical Archive';
       freshnessTone = 'historical';
     } else if (isStale) {
       freshnessLabel = 'Stale (>24h)';
       freshnessTone = 'elevated';
+    } else if (isExplicitUnavailable || !hasCurrentEvidence) {
+      freshnessLabel = 'Unavailable';
+      freshnessTone = 'muted';
     } else {
       freshnessLabel = 'Active / Recent';
       freshnessTone = 'normal';
@@ -199,7 +219,7 @@ export const NetworkSnapshotTiles: React.FC<NetworkSnapshotTilesProps> = ({
           <div className={styles.kpiLabelRow}>
             <span className={styles.kpiLabel}>
               <Gauge size={13} aria-hidden="true" />
-              {measurementsData ? formatAveragingHeader(activeParam) : 'Governed Mean'}
+              {safeMeasurements ? formatAveragingHeader(activeParam) : 'Governed Mean'}
             </span>
             {safeAssessment && (
               <Badge
@@ -220,14 +240,14 @@ export const NetworkSnapshotTiles: React.FC<NetworkSnapshotTilesProps> = ({
             )}
           </div>
           <div className={styles.kpiValue}>
-            {measurementsData
+            {safeMeasurements
               ? hasGovernedMean
-                ? `${governedMean.toFixed(1)} ${safeAssessment?.units || measurementsData.units}`
+                ? `${governedMean.toFixed(1)} ${safeAssessment?.units || safeMeasurements.units}`
                 : 'Unavailable'
               : '—'}
           </div>
           <div className={styles.kpiSub}>
-            {measurementsData
+            {safeMeasurements
               ? buildStandardComparisonLabel(safeAssessment, activeParam)
               : 'Requires ≥75% completeness before publishing regulatory averages'}
           </div>
@@ -264,7 +284,7 @@ export const NetworkSnapshotTiles: React.FC<NetworkSnapshotTilesProps> = ({
           )}
           <div className={styles.kpiSub}>
             {completeness
-              ? `${measurementsData ? `${measurementsData.total_observations} points · ` : ''}${completeness.detailText} · ${completeness.gateText}`
+              ? `${safeMeasurements ? `${safeMeasurements.total_observations} points · ` : ''}${completeness.detailText} · ${completeness.gateText}`
               : '75% valid hourly capture rule enforced server-side'}
           </div>
         </div>

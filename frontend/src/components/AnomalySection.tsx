@@ -44,11 +44,27 @@ export const AnomalySection: React.FC<AnomalySectionProps> = ({
   const [selectedObservation, setSelectedObservation] = useState<AnomalyObservationPoint | null>(null);
 
   const requestIdRef = useRef<number>(0);
+  const detailRequestIdRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+
+  const prevSelectedPropIdRef = useRef<number | null>(selectedLocation?.id ?? null);
 
   useEffect(() => {
-    if (selectedLocation) {
-      setStationId(selectedLocation.id);
-      setStationName(selectedLocation.name);
+    isMountedRef.current = true;
+    const detailRef = detailRequestIdRef;
+    return () => {
+      isMountedRef.current = false;
+      detailRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const incomingId = selectedLocation?.id ?? null;
+    if (incomingId !== null && incomingId !== prevSelectedPropIdRef.current) {
+      prevSelectedPropIdRef.current = incomingId;
+      detailRequestIdRef.current += 1;
+      setStationId(incomingId);
+      setStationName(selectedLocation!.name);
     }
   }, [selectedLocation]);
 
@@ -132,6 +148,7 @@ export const AnomalySection: React.FC<AnomalySectionProps> = ({
 
   const handleStationSelect = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newId = Number(e.target.value);
+    const reqId = ++detailRequestIdRef.current;
     setStationId(newId);
     const found = availableStations.find((s) => s.id === newId);
     if (found) {
@@ -139,6 +156,7 @@ export const AnomalySection: React.FC<AnomalySectionProps> = ({
     }
     if (onSelectLocation) {
       const detailRes = await fetchLocationDetail(newId);
+      if (!isMountedRef.current || reqId !== detailRequestIdRef.current) return;
       if (detailRes.data) {
         onSelectLocation(detailRes.data);
       }

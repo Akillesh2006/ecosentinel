@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import App from './App';
 import * as api from './services/api';
 import type {
@@ -1092,5 +1093,159 @@ describe('EcoSentinel Frontend Application', () => {
 
     // Confirm that the UI updates to show the historical custom range tag
     expect(screen.getByText(/Historical \(ending 2021-09-20\)/i)).toBeInTheDocument();
+  });
+
+  it('avoids redundant location-detail fetching and preserves parameter/window when re-selecting the active station from CommandPalette', async () => {
+    vi.spyOn(api, 'fetchLocations').mockResolvedValue({
+      data: mockLocationsList,
+      error: null,
+    });
+    const detailSpy = vi.spyOn(api, 'fetchLocationDetail').mockResolvedValue({
+      data: mockLocationDetailDelhi,
+      error: null,
+    });
+    const measurementsSpy = vi.spyOn(api, 'fetchMeasurements').mockImplementation(
+      async (_id, param) => ({
+        data: {
+          ...mockMeasurementsDelhi,
+          parameter: param || 'pm25',
+          parameter_display_name: param === 'pm10' ? 'PM10' : 'PM2.5',
+        },
+        error: null,
+      })
+    );
+    const assessmentSpy = vi.spyOn(api, 'fetchRiskAssessment').mockResolvedValue({
+      data: null,
+      error: null,
+    });
+
+    render(<App />);
+    clickSidebarLink('Stations');
+
+    await waitFor(() => {
+      expect(screen.getByText('Anand Vihar, Delhi - DPCC')).toBeInTheDocument();
+    });
+
+    // Change parameter to PM10 and time window to Last 7 Days on the already-selected station
+    const pm10Btn = screen.getByRole('button', { name: /PM10/i });
+    fireEvent.click(pm10Btn);
+    await waitFor(() => {
+      expect(pm10Btn).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    const sevenDayBtn = screen.getByRole('button', { name: /Last 7 Days/i });
+    fireEvent.click(sevenDayBtn);
+
+    await waitFor(() => {
+      expect(measurementsSpy).toHaveBeenCalledWith(8118, 'pm10', expect.any(String), expect.any(String));
+    });
+    expect(sevenDayBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const detailCallsBeforePalette = detailSpy.mock.calls.length;
+    const measCallsBeforePalette = measurementsSpy.mock.calls.length;
+    const assessCallsBeforePalette = assessmentSpy.mock.calls.length;
+
+    // Open CommandPalette and re-select already-selected Anand Vihar station (8118)
+    fireEvent.click(screen.getByRole('button', { name: /Open quick station and section search/i }));
+    const stationItems = await screen.findAllByText('Anand Vihar, Delhi - DPCC');
+    fireEvent.click(stationItems[stationItems.length - 1]);
+
+    // Must not refetch location detail, measurements, or reset parameter/time-range
+    await waitFor(() => {
+      expect(detailSpy).toHaveBeenCalledTimes(detailCallsBeforePalette);
+      expect(measurementsSpy).toHaveBeenCalledTimes(measCallsBeforePalette);
+      expect(assessmentSpy).toHaveBeenCalledTimes(assessCallsBeforePalette);
+      expect(screen.getByRole('button', { name: /PM10/i })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('button', { name: /Last 7 Days/i })).toHaveAttribute('aria-pressed', 'true');
+      expect(window.location.search).toContain('window=7d');
+    });
+  });
+
+  it('passes matching 7-day date bounds on boot when a stale station upgrades to 7d and preserves them in Stations', async () => {
+    vi.spyOn(api, 'fetchLocationDetail').mockResolvedValue({
+      data: mockLocationDetailMumbai, // is_stale: true
+      error: null,
+    });
+    const measurementsSpy = vi.spyOn(api, 'fetchMeasurements').mockResolvedValue({
+      data: mockMeasurementsMumbai,
+      error: null,
+    });
+    vi.spyOn(api, 'fetchRiskAssessment').mockResolvedValue({
+      data: {
+        location_id: 8119,
+        station_name: 'Bandra, Mumbai - MPCB',
+        locality: 'Mumbai',
+        sensor_id: 103,
+        parameter: 'pm25',
+        parameter_display_name: 'PM2.5',
+        units: 'µg/m³',
+        calculation_timestamp_utc: '2026-10-26T14:30:00Z',
+        window_start_utc: '2026-10-19T14:30:00Z',
+        window_end_utc: '2026-10-26T14:30:00Z',
+        averaging_period_hours: 24,
+        averaging_period_label: '24-hour',
+        valid_observations: 1,
+        expected_observations: 24,
+        missing_observations: 23,
+        excluded_observations: 0,
+        completeness_percentage: 4.2,
+        is_completeness_satisfied: false,
+        completeness_rule_label: '75%',
+        data_quality_warnings: [],
+        calculated_average: null,
+        freshness_state: 'stale',
+        freshness_message: 'Stale telemetry',
+        status: 'stale_data',
+        status_label: 'Stale telemetry',
+        screening_limitations: '',
+        regulatory_disclaimer: '',
+        spatial_disclaimer: '',
+        advisories: [],
+      },
+      error: null,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/?station=8119']}>
+        <App />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(measurementsSpy).toHaveBeenCalledWith(8119, 'pm25', expect.any(String), expect.any(String));
+    });
+
+    const [, , fromIso, toIso] = measurementsSpy.mock.calls[0];
+    const spanHours = (Date.parse(toIso!) - Date.parse(fromIso!)) / (3600 * 1000);
+    expect(spanHours).toBeCloseTo(24 * 7, 1);
+
+    // Navigating to Stations must see loadedKey=7d matching active Last 7 Days button without re-fetching
+    const callsBeforeNav = measurementsSpy.mock.calls.length;
+    clickSidebarLink('Stations');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Last 7 Days/i })).toHaveAttribute('aria-pressed', 'true');
+    });
+    expect(measurementsSpy).toHaveBeenCalledTimes(callsBeforeNav);
+  });
+
+  it('passes matching 30-day date bounds when booting with ?window=30d in the URL', async () => {
+    const measurementsSpy = vi.spyOn(api, 'fetchMeasurements').mockResolvedValue({
+      data: mockMeasurementsDelhi,
+      error: null,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/?station=8118&window=30d']}>
+        <App />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(measurementsSpy).toHaveBeenCalledWith(8118, 'pm25', expect.any(String), expect.any(String));
+    });
+
+    const [, , fromIso, toIso] = measurementsSpy.mock.calls[0];
+    const spanHours = (Date.parse(toIso!) - Date.parse(fromIso!)) / (3600 * 1000);
+    expect(spanHours).toBeCloseTo(24 * 30, 1);
   });
 });

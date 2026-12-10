@@ -654,4 +654,72 @@ describe('SpatialSection Component (Milestone 7 Phase B)', () => {
       expect.any(Object)
     );
   });
+
+  it('ignores out-of-order fetchLocationDetail response when rapidly switching reference station', async () => {
+    const handleSelectLocation = vi.fn();
+    let resolveSlow3061!: (val: { data: any; error: null }) => void;
+    const slow3061 = new Promise<{ data: any; error: null }>((res) => {
+      resolveSlow3061 = res;
+    });
+
+    vi.spyOn(api, 'fetchLocationDetail').mockImplementation(async (id: number) => {
+      if (id === 3061) return slow3061;
+      return {
+        data: {
+          id: 3062,
+          name: 'R.K. Puram, Delhi - DPCC',
+          country_code: 'IN',
+          country_name: 'India',
+          provider_name: 'CPCB CAAQMS',
+          is_monitor: true,
+          is_mobile: false,
+          available_parameters: ['pm25', 'no2'],
+          is_stale: false,
+          instruments: [],
+          licenses: [],
+          sensors: [],
+        },
+        error: null,
+      };
+    });
+
+    render(<SpatialSection onSelectLocation={handleSelectLocation} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Reference Station \(Anchor\)/i)).toBeInTheDocument();
+    });
+
+    const select = screen.getByLabelText(/Reference Station \(Anchor\)/i);
+    // Select slow 3061 first, then fast 3062
+    fireEvent.change(select, { target: { value: '3061' } });
+    fireEvent.change(select, { target: { value: '3062' } });
+
+    await waitFor(() => {
+      expect(handleSelectLocation).toHaveBeenCalledTimes(1);
+      expect(handleSelectLocation).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 3062, name: 'R.K. Puram, Delhi - DPCC' })
+      );
+    });
+
+    resolveSlow3061({
+      data: {
+        id: 3061,
+        name: 'Anand Vihar, Delhi - DPCC',
+        country_code: 'IN',
+        country_name: 'India',
+        provider_name: 'OpenAQ v3',
+        is_monitor: true,
+        is_mobile: false,
+        available_parameters: ['pm25', 'pm10'],
+        is_stale: false,
+        instruments: [],
+        licenses: [],
+        sensors: [],
+      },
+      error: null,
+    });
+
+    await Promise.resolve();
+    expect(handleSelectLocation).toHaveBeenCalledTimes(1);
+  });
 });

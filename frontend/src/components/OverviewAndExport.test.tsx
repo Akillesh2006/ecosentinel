@@ -119,6 +119,7 @@ describe('Day 3 Overview & Structured Evidence Export', () => {
 
       const onNavigateMock = vi.fn();
       render(<OverviewSection onNavigate={onNavigateMock} />);
+      await waitFor(() => expect(api.fetchProviderStatus).toHaveBeenCalled());
 
       expect(screen.getByText(/Environmental Intelligence Overview/i)).toBeInTheDocument();
       expect(screen.getByText(/Station Telemetry & Time-Series/i)).toBeInTheDocument();
@@ -165,6 +166,7 @@ describe('Day 3 Overview & Structured Evidence Export', () => {
           assessmentData={mockAssessment}
         />
       );
+      await waitFor(() => expect(api.fetchProviderStatus).toHaveBeenCalled());
 
       expect(screen.getByText(/Active Station: Anand Vihar, Delhi - DPCC/i)).toBeInTheDocument();
       expect(screen.getByText(/28.6476°N, 77.3158°E/i)).toBeInTheDocument();
@@ -188,6 +190,7 @@ describe('Day 3 Overview & Structured Evidence Export', () => {
 
       const onNavigateMock = vi.fn();
       render(<OverviewSection onNavigate={onNavigateMock} selectedLocation={null} />);
+      await waitFor(() => expect(api.fetchProviderStatus).toHaveBeenCalled());
 
       expect(screen.getByText(/Verified Indian Monitoring Network/i)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /Discover & Select Stations →/i }));

@@ -80,15 +80,31 @@ export const SpatialSection: React.FC<SpatialSectionProps> = ({
 
   const neighborReqIdRef = useRef<number>(0);
   const compareReqIdRef = useRef<number>(0);
+  const detailReqIdRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+
+  const prevSelectedPropIdRef = useRef<number | null>(selectedLocation?.id ?? null);
 
   useEffect(() => {
-    if (selectedLocation && selectedLocation.id !== referenceStationId) {
-      setReferenceStationId(selectedLocation.id);
-      setReferenceStationName(selectedLocation.name);
-      setSelectedNeighborIds((prev) => prev.filter((id) => id !== selectedLocation.id));
+    isMountedRef.current = true;
+    const detailRef = detailReqIdRef;
+    return () => {
+      isMountedRef.current = false;
+      detailRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const incomingId = selectedLocation?.id ?? null;
+    if (incomingId !== null && incomingId !== prevSelectedPropIdRef.current) {
+      prevSelectedPropIdRef.current = incomingId;
+      detailReqIdRef.current += 1;
+      setReferenceStationId(incomingId);
+      setReferenceStationName(selectedLocation!.name);
+      setSelectedNeighborIds((prev) => prev.filter((id) => id !== incomingId));
       setComparisonData(null);
     }
-  }, [selectedLocation, referenceStationId]);
+  }, [selectedLocation]);
 
   useEffect(() => {
     if (activeParameter && activeParameter !== parameter) {
@@ -236,6 +252,7 @@ export const SpatialSection: React.FC<SpatialSectionProps> = ({
   }, [executeComparison, selectedNeighborIds.length]);
 
   const handleReferenceChange = (newId: number) => {
+    const reqId = ++detailReqIdRef.current;
     setReferenceStationId(newId);
     setSelectedNeighborIds((prev) => prev.filter((id) => id !== newId));
     setComparisonData(null);
@@ -243,6 +260,7 @@ export const SpatialSection: React.FC<SpatialSectionProps> = ({
     if (found) setReferenceStationName(found.name);
     if (onSelectLocation) {
       fetchLocationDetail(newId).then((res) => {
+        if (!isMountedRef.current || reqId !== detailReqIdRef.current) return;
         if (res.data) onSelectLocation(res.data);
       });
     }

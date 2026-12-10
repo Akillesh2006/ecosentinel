@@ -31,8 +31,9 @@ export const ThresholdLines: React.FC<ThresholdLinesProps> = ({
         const y = yToPx(t.value);
         if (y < plotTop - 2 || y > plotBottom - 4) return null;
 
-        // Nudge label vertically if another threshold pill is close by
-        let labelY = y;
+        // Position label above the threshold line (or below if near the top edge)
+        // so it does not overlap observation dots sitting on/near the threshold value.
+        let labelY = y - 11 >= plotTop + 10 ? y - 11 : y + 11;
         for (const prevY of placedYs) {
           if (Math.abs(labelY - prevY) < 16) {
             labelY = prevY > labelY ? prevY - 17 : prevY + 17;

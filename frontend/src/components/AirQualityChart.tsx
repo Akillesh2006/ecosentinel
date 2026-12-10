@@ -9,8 +9,10 @@ import {
   ChartTooltip,
   ThresholdLines,
   buildXTicks,
+  computeAdaptiveGapThresholdMs,
   computeYDomain,
   parseTimestampMs,
+  resolveRequestedTimeDomain,
   segmentChronologicalSeries,
   type LegendEntry,
   type ThresholdSpec,
@@ -23,21 +25,26 @@ export interface AirQualityChartProps {
   parameterDisplayName: string;
   stationName: string;
   cpcbLimit?: number | null;
+  cpcbUnit?: string | null;
   whoGuideline?: number | null;
+  whoUnit?: string | null;
   parameterCode?: string;
+  expectedObservations?: number | null;
+  requestedFromUtc?: string | null;
+  requestedToUtc?: string | null;
 }
 
 const VIEW_W = 760;
-const VIEW_H = 260;
+const VIEW_H = 266;
 const PAD_L = 54;
 const PAD_R = 24;
 const PAD_T = 24;
-const PAD_B = 34;
+const PAD_B = 40;
 
 /**
  * Interactive gap-aware SVG time-series chart for station pollutant telemetry.
- * Sorts valid readings chronologically, leaves missing intervals > 90m broken without
- * interpolation, overlays applicable CPCB/WHO benchmarks, and displays dual IST/UTC tooltips.
+ * Sorts valid readings chronologically, applies adaptive interval-aware gap breaks without
+ * interpolation, overlays unit-compatible CPCB/WHO benchmarks, and displays dual IST/UTC tooltips.
  */
 export const AirQualityChart: React.FC<AirQualityChartProps> = ({
   measurements,
@@ -45,8 +52,13 @@ export const AirQualityChart: React.FC<AirQualityChartProps> = ({
   parameterDisplayName,
   stationName,
   cpcbLimit,
+  cpcbUnit,
   whoGuideline,
+  whoUnit,
   parameterCode,
+  expectedObservations,
+  requestedFromUtc,
+  requestedToUtc,
 }) => {
   const gradId = useId().replace(/:/g, '');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -71,17 +83,38 @@ export const AirQualityChart: React.FC<AirQualityChartProps> = ({
     );
   }
 
-  const segments = segmentChronologicalSeries(validPoints);
+  const maxGapMs = computeAdaptiveGapThresholdMs(
+    {
+      measurements,
+      expected_observations: expectedObservations,
+      requested_from_utc: requestedFromUtc,
+      requested_to_utc: requestedToUtc,
+    },
+    validPoints
+  );
+  const segments = segmentChronologicalSeries(validPoints, maxGapMs);
   const gapCount = Math.max(0, segments.length - 1);
   const sortedPoints = segments.flat();
 
-  const minTs = sortedPoints[0].timestampMs;
-  const maxTs = sortedPoints[sortedPoints.length - 1].timestampMs;
-  const tsSpan = Math.max(1, maxTs - minTs);
+  // Preserve requested observation window X-domain when valid so leading/trailing gaps remain visible
+  const minObsMs = sortedPoints[0].timestampMs;
+  const maxObsMs = sortedPoints[sortedPoints.length - 1].timestampMs;
+  const { domainMinTs, domainMaxTs } = resolveRequestedTimeDomain(
+    requestedFromUtc,
+    requestedToUtc,
+    minObsMs,
+    maxObsMs
+  );
+  const tsSpan = Math.max(1, domainMaxTs - domainMinTs);
 
-  const thresholds: ThresholdSpec[] = [];
-  if (cpcbLimit !== null && cpcbLimit !== undefined && Number.isFinite(cpcbLimit)) {
-    thresholds.push({
+  const candidateThresholds: ThresholdSpec[] = [];
+  if (
+    cpcbLimit !== null &&
+    cpcbLimit !== undefined &&
+    Number.isFinite(cpcbLimit) &&
+    (!cpcbUnit || cpcbUnit === units)
+  ) {
+    candidateThresholds.push({
       id: 'cpcb',
       label: `CPCB ${cpcbLimit} ${units}`,
       value: cpcbLimit,
@@ -94,9 +127,10 @@ export const AirQualityChart: React.FC<AirQualityChartProps> = ({
     paramLower !== 'co' &&
     whoGuideline !== null &&
     whoGuideline !== undefined &&
-    Number.isFinite(whoGuideline)
+    Number.isFinite(whoGuideline) &&
+    (!whoUnit || whoUnit === units)
   ) {
-    thresholds.push({
+    candidateThresholds.push({
       id: 'who',
       label: `WHO ${whoGuideline} ${units}`,
       value: whoGuideline,
@@ -107,7 +141,7 @@ export const AirQualityChart: React.FC<AirQualityChartProps> = ({
 
   const { minVal, maxVal, ticks: yTicks } = computeYDomain(
     sortedPoints.map((p) => p.value),
-    thresholds.map((t) => t.value)
+    candidateThresholds.map((t) => t.value)
   );
   const valSpan = Math.max(1e-6, maxVal - minVal);
 
@@ -116,12 +150,18 @@ export const AirQualityChart: React.FC<AirQualityChartProps> = ({
   const plotBottom = PAD_T + plotH;
 
   const xToPx = (ms: number) =>
-    sortedPoints.length === 1
+    domainMaxTs === domainMinTs
       ? PAD_L + plotW / 2
-      : PAD_L + ((ms - minTs) / tsSpan) * plotW;
+      : PAD_L + ((ms - domainMinTs) / tsSpan) * plotW;
   const yToPx = (val: number) => PAD_T + plotH - ((val - minVal) / valSpan) * plotH;
 
-  const xTicks = buildXTicks(minTs, maxTs, PAD_L, plotW, 5);
+  const thresholds = candidateThresholds.filter((t) => {
+    if (!Number.isFinite(t.value)) return false;
+    const y = yToPx(t.value);
+    return y >= PAD_T - 2 && y <= plotBottom - 4;
+  });
+
+  const xTicks = buildXTicks(domainMinTs, domainMaxTs, PAD_L, plotW, 5);
   const activePoint = selectedIndex !== null ? sortedPoints[selectedIndex] : null;
 
   const legendItems: LegendEntry[] = [

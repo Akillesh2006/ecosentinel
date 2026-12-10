@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import type {
   LocationDetail,
   LocationMeasurementsResponse,
@@ -61,8 +61,28 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [loadedAssessKey, setLoadedAssessKey] = useState<string | null>(null);
 
+  const selectedLocationRef = useRef<LocationDetail | null>(selectedLocation);
+  useEffect(() => {
+    selectedLocationRef.current = selectedLocation;
+  }, [selectedLocation]);
+
   const selectStationByDetail = useCallback((detail: LocationDetail | null, preferredParam?: string) => {
+    const prevId = selectedLocationRef.current?.id ?? null;
+    const nextId = detail?.id ?? null;
+    const isDifferentStation = prevId !== nextId;
+
+    selectedLocationRef.current = detail;
     setSelectedLocation(detail);
+
+    // Clear previous station's telemetry synchronously when switching to a different station or clearing
+    if (isDifferentStation || !detail) {
+      setMeasurementsData(null);
+      setAssessmentData(null);
+      setLoadedKey(null);
+      setLoadedAssessKey(null);
+      setCustomRange(null);
+    }
+
     if (!detail) return;
     const avail = detail.available_parameters || [];
     if (avail.length > 0) {

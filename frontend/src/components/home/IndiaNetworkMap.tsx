@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MapPin, ArrowUpRight, RotateCcw } from 'lucide-react';
 import type { LocationDetail, RiskAssessmentResponse } from '../../types';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/Card';
@@ -28,7 +28,37 @@ export const IndiaNetworkMap: React.FC<IndiaNetworkMapProps> = ({
   onExploreStations,
 }) => {
   const [focusedHub, setFocusedHub] = useState<CityHub>(INDIA_CITY_HUBS[0]);
+  const [keyboardFocusedHubId, setKeyboardFocusedHubId] = useState<string | null>(null);
   const [zoomedHub, setZoomedHub] = useState<CityHub | null>(null);
+
+  useEffect(() => {
+    setZoomedHub(null);
+    if (!selectedLocation) {
+      setFocusedHub(INDIA_CITY_HUBS[0]);
+      return;
+    }
+    const cityText = `${selectedLocation.locality ?? ''} ${selectedLocation.name ?? ''}`.toLowerCase();
+    const byName = INDIA_CITY_HUBS.find((hub) => cityText.includes(hub.name.toLowerCase()));
+    if (byName) {
+      setFocusedHub(byName);
+      return;
+    }
+    const coords = selectedLocation.coordinates;
+    if (coords && Number.isFinite(coords.latitude) && Number.isFinite(coords.longitude)) {
+      let nearest = INDIA_CITY_HUBS[0];
+      let bestDist = Infinity;
+      for (const hub of INDIA_CITY_HUBS) {
+        const d = (hub.lat - coords.latitude) ** 2 + (hub.lon - coords.longitude) ** 2;
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = hub;
+        }
+      }
+      setFocusedHub(nearest);
+      return;
+    }
+    setFocusedHub(INDIA_CITY_HUBS[0]);
+  }, [selectedLocation?.id]);
 
   const selectedCoord =
     selectedLocation?.coordinates &&
@@ -127,7 +157,11 @@ export const IndiaNetworkMap: React.FC<IndiaNetworkMapProps> = ({
                   aria-label={`Inspect ${hub.name} monitoring hub`}
                   className={styles.hubGroup}
                   onMouseEnter={() => setFocusedHub(hub)}
-                  onFocus={() => setFocusedHub(hub)}
+                  onFocus={() => {
+                    setFocusedHub(hub);
+                    setKeyboardFocusedHubId(hub.id);
+                  }}
+                  onBlur={() => setKeyboardFocusedHubId((prev) => (prev === hub.id ? null : prev))}
                   onClick={() => {
                     setFocusedHub(hub);
                     setZoomedHub((prev) => (prev?.id === hub.id ? null : hub));
@@ -140,6 +174,18 @@ export const IndiaNetworkMap: React.FC<IndiaNetworkMapProps> = ({
                     }
                   }}
                 >
+                  {keyboardFocusedHubId === hub.id && (
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r={16}
+                      fill="none"
+                      stroke="var(--eco-border-focus)"
+                      strokeWidth="2"
+                      strokeDasharray="3 2"
+                      data-testid={`hub-focus-ring-${hub.id}`}
+                    />
+                  )}
                   {isFocused && (
                     <circle
                       cx={x}

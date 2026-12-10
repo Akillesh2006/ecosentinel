@@ -17,8 +17,10 @@ import {
   ChartTooltip,
   ThresholdLines,
   buildXTicks,
+  computeAdaptiveGapThresholdMs,
   computeYDomain,
   parseTimestampMs,
+  resolveRequestedTimeDomain,
   segmentChronologicalSeries,
   type LegendEntry,
   type ThresholdSpec,
@@ -35,11 +37,11 @@ export interface OverviewPreviewChartProps {
 }
 
 const VIEW_W = 760;
-const VIEW_H = 236;
-const PAD_L = 52;
+const VIEW_H = 244;
+const PAD_L = 54;
 const PAD_R = 24;
 const PAD_T = 24;
-const PAD_B = 34;
+const PAD_B = 40;
 
 /**
  * Verified OpenAQ observation preview chart on the Home workspace.
@@ -75,7 +77,12 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
     );
   }
 
-  const validPoints = (measurementsData?.measurements || [])
+  const safeMeasurements =
+    measurementsData && (!selectedLocation || measurementsData.location_id === selectedLocation.id)
+      ? measurementsData
+      : null;
+
+  const validPoints = (safeMeasurements?.measurements || [])
     .filter((m) => !m.is_missing && m.value !== null && Number.isFinite(m.value))
     .map((m) => {
       const ts = parseTimestampMs(m.datetime_to_utc || m.datetime_from_utc);
@@ -87,7 +94,7 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
     })
     .filter((p) => Number.isFinite(p.timestampMs));
 
-  if (!measurementsData || validPoints.length === 0) {
+  if (!safeMeasurements || validPoints.length === 0) {
     return (
       <Card padding="md" variant="default">
         <CardHeader>
@@ -113,33 +120,40 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
     );
   }
 
-  const segments = segmentChronologicalSeries(validPoints);
+  const maxGapMs = computeAdaptiveGapThresholdMs(safeMeasurements, validPoints);
+  const segments = segmentChronologicalSeries(validPoints, maxGapMs);
   const gapCount = Math.max(0, segments.length - 1);
   const sortedPoints = segments.flat();
 
-  // Preserve full requested window X-domain when provided so missing gaps stay visually true
-  const reqFromMs = parseTimestampMs(measurementsData.requested_from_utc);
-  const reqToMs = parseTimestampMs(measurementsData.requested_to_utc);
+  // Preserve full requested window X-domain when valid so missing gaps stay visually true
+  const reqToMs = parseTimestampMs(safeMeasurements.requested_to_utc);
   const minObsMs = sortedPoints[0].timestampMs;
   const maxObsMs = sortedPoints[sortedPoints.length - 1].timestampMs;
-
-  const domainMinTs = Number.isFinite(reqFromMs) ? Math.min(reqFromMs, minObsMs) : minObsMs;
-  const domainMaxTs = Number.isFinite(reqToMs) ? Math.max(reqToMs, maxObsMs) : maxObsMs;
+  const { domainMinTs, domainMaxTs } = resolveRequestedTimeDomain(
+    safeMeasurements.requested_from_utc,
+    safeMeasurements.requested_to_utc,
+    minObsMs,
+    maxObsMs
+  );
   const tsSpan = Math.max(1, domainMaxTs - domainMinTs);
 
-  const paramLower = measurementsData.parameter.toLowerCase();
+  const paramLower = safeMeasurements.parameter.toLowerCase();
   const matchedAssessment =
-    assessmentData && assessmentData.parameter?.toLowerCase() === paramLower
+    assessmentData &&
+    (!selectedLocation || assessmentData.location_id === selectedLocation.id) &&
+    assessmentData.location_id === safeMeasurements.location_id &&
+    assessmentData.parameter?.toLowerCase() === paramLower
       ? assessmentData
       : null;
 
-  const thresholds: ThresholdSpec[] = [];
+  const candidateThresholds: ThresholdSpec[] = [];
   if (
     matchedAssessment?.standard_threshold !== null &&
     matchedAssessment?.standard_threshold !== undefined &&
-    (matchedAssessment.standard_unit || matchedAssessment.units) === measurementsData.units
+    Number.isFinite(matchedAssessment.standard_threshold) &&
+    (matchedAssessment.standard_unit || matchedAssessment.units) === safeMeasurements.units
   ) {
-    thresholds.push({
+    candidateThresholds.push({
       id: 'cpcb',
       label: `CPCB ${matchedAssessment.standard_threshold}`,
       value: matchedAssessment.standard_threshold,
@@ -151,9 +165,10 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
     paramLower !== 'co' &&
     matchedAssessment?.secondary_benchmark_threshold !== null &&
     matchedAssessment?.secondary_benchmark_threshold !== undefined &&
-    (matchedAssessment.secondary_benchmark_unit || matchedAssessment.units) === measurementsData.units
+    Number.isFinite(matchedAssessment.secondary_benchmark_threshold) &&
+    (matchedAssessment.secondary_benchmark_unit || matchedAssessment.units) === safeMeasurements.units
   ) {
-    thresholds.push({
+    candidateThresholds.push({
       id: 'who',
       label: `WHO ${matchedAssessment.secondary_benchmark_threshold}`,
       value: matchedAssessment.secondary_benchmark_threshold,
@@ -164,7 +179,7 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
 
   const { minVal, maxVal, ticks: yTicks } = computeYDomain(
     sortedPoints.map((p) => p.value),
-    thresholds.map((t) => t.value)
+    candidateThresholds.map((t) => t.value)
   );
   const valSpan = Math.max(1e-6, maxVal - minVal);
 
@@ -172,8 +187,18 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
   const plotH = VIEW_H - PAD_T - PAD_B;
   const plotBottom = PAD_T + plotH;
 
-  const xToPx = (ms: number) => PAD_L + ((ms - domainMinTs) / tsSpan) * plotW;
+  const xToPx = (ms: number) =>
+    domainMaxTs === domainMinTs
+      ? PAD_L + plotW / 2
+      : PAD_L + ((ms - domainMinTs) / tsSpan) * plotW;
   const yToPx = (v: number) => PAD_T + plotH - ((v - minVal) / valSpan) * plotH;
+
+  // Keep only benchmarks actually drawn within the visible Y plot range
+  const thresholds = candidateThresholds.filter((t) => {
+    if (!Number.isFinite(t.value)) return false;
+    const y = yToPx(t.value);
+    return y >= PAD_T - 2 && y <= plotBottom - 4;
+  });
 
   const xTicks = buildXTicks(domainMinTs, domainMaxTs, PAD_L, plotW, 5);
   const activePoint = selectedIndex !== null ? sortedPoints[selectedIndex] : null;
@@ -181,7 +206,7 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
   const legendItems: LegendEntry[] = [
     {
       id: 'series',
-      label: `${measurementsData.parameter_display_name} (${measurementsData.units})`,
+      label: `${safeMeasurements.parameter_display_name} (${safeMeasurements.units})`,
       color: 'var(--eco-teal)',
       kind: 'line',
     },
@@ -190,23 +215,82 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
     legendItems.push({ id: t.id, label: t.label, color: t.color, kind: 'dashed' });
   });
 
-  const ariaLabel = `${measurementsData.parameter_display_name} verified observation time-series chart for ${measurementsData.station_name}`;
+  const ariaLabel = `${safeMeasurements.parameter_display_name} verified observation time-series chart for ${safeMeasurements.station_name}`;
+
+  const benchmarkUnavailable = thresholds.length === 0;
+  const benchmarkUnavailableMessage = !benchmarkUnavailable
+    ? ''
+    : candidateThresholds.length > 0
+      ? ' Reference benchmark lies above plotted scale.'
+      : ' Benchmark unavailable until unit-matched assessment is loaded.';
+
+  const freshnessState = matchedAssessment?.freshness_state?.toLowerCase();
+  const assessmentStatus = matchedAssessment?.status;
+  const integrityText = `${safeMeasurements.data_integrity_notice || ''} ${safeMeasurements.stale_message || ''}`.toLowerCase();
+  const retrievedMs = parseTimestampMs(safeMeasurements.retrieved_at_utc);
+  const referenceNowMs = Number.isFinite(retrievedMs) ? retrievedMs : Date.now();
+  const sensorLastMs = parseTimestampMs(
+    safeMeasurements.sensor_datetime_last_utc ||
+      matchedAssessment?.sensor_datetime_last_utc ||
+      selectedLocation?.datetime_last_utc
+  );
+  const sensorAgeMs = Number.isFinite(sensorLastMs) ? referenceNowMs - sensorLastMs : NaN;
+  const windowAgeMs =
+    Number.isFinite(reqToMs) && Number.isFinite(retrievedMs) ? retrievedMs - reqToMs : NaN;
+
+  const isHistoricalStream =
+    freshnessState === 'historical' ||
+    assessmentStatus === 'historical_data' ||
+    integrityText.includes('historical') ||
+    integrityText.includes('archive') ||
+    (Number.isFinite(sensorAgeMs) && sensorAgeMs > 30 * 24 * 3600 * 1000) ||
+    (!freshnessState && Number.isFinite(windowAgeMs) && windowAgeMs > 30 * 24 * 3600 * 1000);
+
+  const isStaleStream =
+    !isHistoricalStream &&
+    Boolean(
+      freshnessState === 'stale' ||
+        assessmentStatus === 'stale_data' ||
+        safeMeasurements.is_stale ||
+        selectedLocation?.is_stale ||
+        (Number.isFinite(sensorAgeMs) && sensorAgeMs > 24 * 3600 * 1000)
+    );
+
+  const isExplicitUnavailableStream =
+    freshnessState === 'unavailable' || assessmentStatus === 'unavailable';
+
+  // Do not infer current status merely from `!is_stale`; require explicit fresh metadata
+  // or a verified recent sensor timestamp relative to retrieval time.
+  const hasVerifiedCurrentStream =
+    !isHistoricalStream &&
+    !isStaleStream &&
+    !isExplicitUnavailableStream &&
+    (freshnessState === 'fresh' ||
+      (Number.isFinite(sensorAgeMs) && sensorAgeMs <= 24 * 3600 * 1000));
+
+  const streamBadge: { label: string; tone: 'normal' | 'elevated' | 'historical' | 'muted' } =
+    isHistoricalStream
+      ? { label: 'Historical Archive', tone: 'historical' }
+      : isStaleStream
+      ? { label: 'Stale Window', tone: 'elevated' }
+      : hasVerifiedCurrentStream
+      ? { label: 'Verified Stream', tone: 'normal' }
+      : { label: 'Freshness Unavailable', tone: 'muted' };
 
   return (
     <Card padding="md" variant="default">
       <CardHeader>
         <div>
           <CardTitle>
-            {measurementsData.station_name} — {measurementsData.parameter_display_name} Verified Trend
+            {safeMeasurements.station_name} — {safeMeasurements.parameter_display_name} Verified Trend
           </CardTitle>
           <CardDescription>
-            Showing {validPoints.length} physical observations ({measurementsData.units}). Missing hours remain broken without interpolation.
+            Showing {validPoints.length} physical observations ({safeMeasurements.units}). Missing intervals remain broken without interpolation.
+            {benchmarkUnavailableMessage}
           </CardDescription>
         </div>
         <div className={styles.previewHeaderMeta}>
-          <Badge tone={measurementsData.is_stale ? 'elevated' : 'normal'}>
-            {measurementsData.is_stale ? 'Stale Window' : 'Verified Stream'}
-          </Badge>
+          <Badge tone={streamBadge.tone}>{streamBadge.label}</Badge>
           <Button variant="ghost" size="sm" rightIcon={<ArrowRight size={14} />} onClick={onExploreStations}>
             Full Telemetry
           </Button>
@@ -221,7 +305,7 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
           activePoint ? (
             <ChartTooltip
               valueLabel={activePoint.value.toFixed(2)}
-              units={measurementsData.units}
+              units={safeMeasurements.units}
               localTime={activePoint.raw.datetime_to_local || activePoint.raw.datetime_from_local}
               utcTime={activePoint.raw.datetime_to_utc || activePoint.raw.datetime_from_utc}
             />
@@ -244,7 +328,7 @@ export const OverviewPreviewChart: React.FC<OverviewPreviewChartProps> = ({
           yTicks={yTicks}
           yToPx={yToPx}
           xTicks={xTicks}
-          yAxisUnit={measurementsData.units}
+          yAxisUnit={safeMeasurements.units}
         />
 
         <ThresholdLines

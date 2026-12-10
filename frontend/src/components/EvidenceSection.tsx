@@ -1,6 +1,7 @@
 import React from 'react';
 import type { LocationDetail, LocationMeasurementsResponse, RiskAssessmentResponse, SectionId } from '../types';
 import { generateObservationsCsv, generateDossierJson, downloadFile } from '../utils/exportEvidence';
+import { resolveFreshness } from '../utils/freshness';
 import { QualityOverviewBanner } from './quality/QualityOverviewBanner';
 
 interface EvidenceSectionProps {
@@ -13,11 +14,40 @@ interface EvidenceSectionProps {
 
 export const EvidenceSection: React.FC<EvidenceSectionProps> = ({
   locationDetail,
-  measurementsData,
-  assessmentData,
+  measurementsData: rawMeasurementsData,
+  assessmentData: rawAssessmentData,
   onNavigate,
   hidden,
 }) => {
+  const measurementsData =
+    rawMeasurementsData && (!locationDetail || rawMeasurementsData.location_id === locationDetail.id)
+      ? rawMeasurementsData
+      : null;
+  const assessmentData =
+    rawAssessmentData &&
+    (!locationDetail || rawAssessmentData.location_id === locationDetail.id) &&
+    (!measurementsData || rawAssessmentData.location_id === measurementsData.location_id)
+      ? rawAssessmentData
+      : null;
+
+  const auditFreshness = React.useMemo(() => {
+    const resolved = resolveFreshness({
+      locationDetail,
+      measurementsData,
+      assessmentData,
+    });
+    switch (resolved.category) {
+      case 'historical':
+        return 'Historical Archive (>30d old)';
+      case 'stale':
+        return '⚠ Stale (> 24h old)';
+      case 'unavailable':
+        return 'Freshness Unavailable';
+      case 'fresh':
+        return '✓ Fresh';
+    }
+  }, [locationDetail, measurementsData, assessmentData]);
+
   return (
     <article
       id="panel-evidence"
@@ -81,7 +111,7 @@ export const EvidenceSection: React.FC<EvidenceSectionProps> = ({
             <div className="meta-item">
               <span className="meta-label">Data Freshness</span>
               <span className="meta-val">
-                {measurementsData.is_stale ? '⚠ Stale (> 24h old)' : '✓ Fresh'}
+                {auditFreshness}
               </span>
             </div>
             {locationDetail && (

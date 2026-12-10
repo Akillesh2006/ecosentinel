@@ -159,4 +159,82 @@ describe('Header Component', () => {
     fireEvent.click(toggleBtn);
     expect(handleToggle).toHaveBeenCalledTimes(1);
   });
+
+  it('enforces unified freshness precedence across conflicting metadata (historical > stale > unavailable > fresh)', () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+
+    // 1. Historical overrides recent timestamp and is_stale=false
+    const { rerender } = render(
+      <Header
+        sections={mockSections}
+        activeSection="investigate"
+        selectedLocation={{ ...mockLocation, is_stale: false }}
+        measurementsData={{
+          location_id: 8118,
+          is_stale: false,
+          sensor_datetime_last_utc: twoHoursAgo,
+        } as LocationMeasurementsResponse}
+        assessmentData={{
+          location_id: 8118,
+          freshness_state: 'historical',
+          status: 'historical_data',
+        } as RiskAssessmentResponse}
+      />
+    );
+    expect(screen.getByText(/Historical Telemetry/i)).toBeInTheDocument();
+
+    // 2. Stale locationDetail overrides !measurements.is_stale even when timestamp is missing
+    rerender(
+      <Header
+        sections={mockSections}
+        activeSection="investigate"
+        selectedLocation={{ ...mockLocation, is_stale: true }}
+        measurementsData={{
+          location_id: 8118,
+          is_stale: false,
+          sensor_datetime_last_utc: null,
+        } as LocationMeasurementsResponse}
+        assessmentData={null}
+      />
+    );
+    expect(screen.getByText(/Stale Observation/i)).toBeInTheDocument();
+
+    // 3. Explicit unavailable does not fall back to Fresh Observation even with recent timestamp
+    rerender(
+      <Header
+        sections={mockSections}
+        activeSection="investigate"
+        selectedLocation={{ ...mockLocation, is_stale: false }}
+        measurementsData={{
+          location_id: 8118,
+          is_stale: false,
+          sensor_datetime_last_utc: twoHoursAgo,
+        } as LocationMeasurementsResponse}
+        assessmentData={{
+          location_id: 8118,
+          freshness_state: 'unavailable',
+          status: 'unavailable',
+        } as RiskAssessmentResponse}
+      />
+    );
+    expect(screen.getByText(/Freshness Unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Fresh Observation/i)).not.toBeInTheDocument();
+
+    // 4. Bare !is_stale without timestamp or fresh assessment does not claim Fresh Observation
+    rerender(
+      <Header
+        sections={mockSections}
+        activeSection="investigate"
+        selectedLocation={{ ...mockLocation, is_stale: false }}
+        measurementsData={{
+          location_id: 8118,
+          is_stale: false,
+          sensor_datetime_last_utc: null,
+        } as LocationMeasurementsResponse}
+        assessmentData={null}
+      />
+    );
+    expect(screen.getByText(/No Ingested Data/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Fresh Observation/i)).not.toBeInTheDocument();
+  });
 });
